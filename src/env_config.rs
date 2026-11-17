@@ -53,3 +53,16 @@ pub fn default_zylott_service_url() -> Option<&'static str> {
         _ => None,
     }
 }
+
+/// Servidor do túnel SSH reverso (`ssh_tunnel.rs`) + host key dele (pinada,
+/// `StrictHostKeyChecking=yes`). Só `pb` por enquanto (15/10, Diamond sem
+/// jumpbox). Trocou a host key do servidor = recompilar.
+pub fn default_tunnel_host() -> Option<(&'static str, &'static str)> {
+    match option_env!("LAUNCHER_ENV") {
+        Some("pb") => Some((
+            "p3-pb-prod.espindola.software",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOwxXsPkcwrr3cVD+/WasaC+CsDcE5IOEEeGilgs3yKR",
+        )),
+        _ => None,
+    }
+}

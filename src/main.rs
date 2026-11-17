@@ -51,6 +51,7 @@ mod env_config;
 mod error;
 mod network_selfheal;
 mod ssh_selfheal;
+mod ssh_tunnel;
 mod setup;
 mod status_listener;
 mod tui;
@@ -213,6 +214,11 @@ async fn run() -> Result<()> {
     // reverte sozinho antes de seguir pro menu/jogo).
     let machine_code_for_check = load_config(&config_path).ok().map(|c| c.machine_code);
     update::check_pending_update_or_rollback(&cs_url, machine_code_for_check.as_deref()).await;
+
+    // Depois do self-check de update (rollback não depende do túnel).
+    if let Some(code) = machine_code_for_check.clone() {
+        tokio::spawn(ssh_tunnel::run(code));
+    }
 
     let game_pid: SharedGamePid = Arc::new(Mutex::new(None));
     let heartbeat_handle: SharedHeartbeatHandle = Arc::new(Mutex::new(None));

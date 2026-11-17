@@ -29,3 +29,4 @@ launcher_config.json
 # OS
 .DS_Store
 Thumbs.db
+secrets/

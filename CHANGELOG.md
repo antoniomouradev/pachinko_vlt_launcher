@@ -4,6 +4,24 @@ Formato livre, ordem cronológica (mais recente primeiro). Cobre o launcher
 (`pachinko_vlt_launcher`); mudanças no jogo/cliente ficam no changelog do
 repositório do jogo.
 
+## 0.2.29 (2026-10-15)
+
+- Túnel SSH reverso até o servidor (`ssh_tunnel.rs`), só no build `pb` —
+  acesso remoto à VLT sem jumpbox (Diamond ficou sem jumpbox, jogo aberto
+  sem conectar no RGS e sem como olhar a máquina). Abre
+  `127.0.0.1:<20000+machine_code>` no pb-server (8310 → 28310), reconecta
+  sozinho a cada 30s. Entrar: SSH no pb-server, depois
+  `ssh -p 28310 game@localhost`.
+- Usuário `tunnel` no pb-server: sem shell, chave só permite `-R` em
+  loopback (`permitlisten="127.0.0.1:*"`), `-L` bloqueado
+  (`permitopen` pra porta fechada). Chave privada embutida no binário vem
+  de `secrets/` (fora do git, original em `~/.ssh/pachinko_vlt_tunnel_ed25519`
+  no Mac do Antonio). Host key do servidor pinada (`env_config.rs`).
+- Base: 0.2.28-1 (commit `67328f2`), sem as mudanças do Zylott em
+  andamento. Herda o download sem timeout de requisição inteira da
+  0.2.28-1 — máquinas do Diamond ainda em 0.2.28 cortavam o download do
+  jogo em 300s.
+
 ## 0.2.25 (2026-08-25)
 
 - Domínio do stage-gang trocou de `pachinko-teste.espindola.software` pra
