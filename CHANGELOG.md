@@ -4,6 +4,12 @@ Formato livre, ordem cronológica (mais recente primeiro). Cobre o launcher
 (`pachinko_vlt_launcher`); mudanças no jogo/cliente ficam no changelog do
 repositório do jogo.
 
+## 0.2.30 (2026-11-19)
+
+- Volume padrão no boot do build `pb` (Paraíba/Diamond) caiu de 70% pra
+  10% (`env_config::default_volume_percent`). Pedido do salão — 70%
+  estourava. Demais ambientes sem mudança (`street` 50%, resto 70%).
+
 ## 0.2.29 (2026-10-15)
 
 - Túnel SSH reverso até o servidor (`ssh_tunnel.rs`), só no build `pb` —

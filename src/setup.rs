@@ -20,7 +20,7 @@ pub fn run_setup(args: SetupArgs) -> Result<()> {
         Some(v) => v,
         None => Input::new()
             .with_prompt("URL do servidor CS")
-            .default("https://pachinko.espindolasoftware.com.br".to_string())
+            .default(crate::env_config::default_cs_url().to_string())
             .interact_text()
             .context("Falha ao ler CS URL")?,
     };

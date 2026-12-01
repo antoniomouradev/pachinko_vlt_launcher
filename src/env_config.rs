@@ -33,10 +33,12 @@ pub fn default_game_registry_url() -> &'static str {
 
 /// Volume padrão setado no boot (`hardware::audio::set_volume`) — Morango
 /// (`street`) reclamou de 70% alto demais, pedido pra sair fixo em 50% só
-/// nessa variante (achado 03/09, ver memória de sessão).
+/// nessa variante (achado 03/09, ver memória de sessão). `pb` (Diamond)
+/// pediu 10% em 19/11 — 70% estourava no salão.
 pub fn default_volume_percent() -> u8 {
     match option_env!("LAUNCHER_ENV") {
         Some("street") => 50,
+        Some("pb") => 10,
         _ => 70,
     }
 }
