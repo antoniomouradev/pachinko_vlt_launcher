@@ -63,8 +63,11 @@ use config::{LauncherConfig, LauncherSettings, load_config, save_config, delete_
 const HEARTBEAT_INTERVAL_SECS: u64 = 30;
 /// Retry do `/launcher` quando não há rede (boot antes do DHCP, cabo fora).
 const NO_NETWORK_RETRY_SECS: u64 = 5;
-/// Heartbeats seguidos sem resposta (×30s) antes de fechar o jogo por falta de conexão.
-const NO_SERVER_KILL_HEARTBEATS: u32 = 2;
+/// Heartbeats SEGUIDOS sem resposta (×30s) antes de fechar o jogo por falta
+/// de conexão. Era 2 (~1 min) na 0.2.31 — internet ruim mas viva (Diamond
+/// 02/12, link lotado) derrubava o jogo toda hora. 6 = ~3 min sem nenhum
+/// heartbeat passar: queda de verdade. Qualquer sucesso zera a contagem.
+const NO_SERVER_KILL_HEARTBEATS: u32 = 6;
 /// Tempo sem rede mostrando "Conectando..." antes de avisar "Sem conexão".
 const NO_NETWORK_GRACE_SECS: u64 = 60;
 /// Intervalo do bip quando não há tela nenhuma conectada.
@@ -918,8 +921,8 @@ async fn heartbeat_loop(
             }
             Err(e) => {
                 failures += 1;
-                warn!("Heartbeat falhou ({}/3): {}", failures, e);
-                // Pedido 02/12: ~1 min sem falar com o servidor (2 heartbeats) →
+                warn!("Heartbeat falhou ({}/{}): {}", failures, NO_SERVER_KILL_HEARTBEATS, e);
+                // Pedido 02/12: ~3 min sem falar com o servidor (6 heartbeats seguidos) →
                 // fecha o jogo; o loop principal mostra "Aguardando Conexão" e
                 // reabre quando a rede voltar. Rodada em andamento não se perde:
                 // o /open do jogo novo retoma pelo resume do RGS (testado 02/12

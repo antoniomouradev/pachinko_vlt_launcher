@@ -4,6 +4,20 @@ Formato livre, ordem cronológica (mais recente primeiro). Cobre o launcher
 (`pachinko_vlt_launcher`); mudanças no jogo/cliente ficam no changelog do
 repositório do jogo.
 
+## 0.2.32 (2026-12-02)
+
+- Jogo só fecha por falta de servidor depois de 6 heartbeats SEGUIDOS
+  falhando (~3 min); era 2 (~1 min). No Diamond, com o link lotado (10
+  máquinas baixando o jogo), internet ruim mas viva fazia o jogo fechar e
+  abrir sem parar. Qualquer heartbeat que passa zera a contagem.
+- Download do jogo: timeout de conexão (20s) e de chunk parado (60s sem
+  receber nenhum byte → aborta e o loop tenta de novo). Sem limite de tempo
+  total (o de 300s da requisição inteira foi tirado na 0.2.28-1 por
+  descartar download lento que estava andando). No Diamond 02/12, 3
+  máquinas ficaram travadas pra sempre em 13–75 MB. Testado na 0002:
+  servidor bloqueado no meio do download → desistiu em ~65s, rebaixou
+  quando liberou.
+
 ## 0.2.31 (2026-12-02)
 
 - Tela de status no X desde o boot (`splash.rs`) — antes ficava preto até

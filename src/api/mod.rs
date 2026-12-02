@@ -462,6 +462,9 @@ pub async fn get_latest_launcher_build(registry_url: &str) -> Result<LauncherLat
 /// Baixa em stream (nunca no disco, só acumula em memória) chamando
 /// `on_progress(baixado_ate_agora, total_se_conhecido)` a cada chunk — quem
 /// chama decide com que frequência desenha isso na tela.
+/// Sem receber nenhum byte por esse tempo = conexão morta, aborta o download.
+const DOWNLOAD_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub async fn download_bytes_with_progress(
     url: &str,
     mut on_progress: impl FnMut(u64, Option<u64>),
@@ -475,7 +478,12 @@ pub async fn download_bytes_with_progress(
     // Seguro tirar de vez porque agora tem uma rede de segurança fora do
     // launcher (script na jumpbox, via LAN, roda em cron) pra máquina que
     // ficar travada de verdade -- não depende só dessa tentativa.
+    // Timeout de CONEXÃO e de chunk parado (não da requisição inteira): link
+    // ruim mas andando segue baixando; conexão morta no meio (Diamond 02/12:
+    // 3 máquinas travadas pra sempre em 13–75 MB) falha e o loop principal
+    // tenta de novo.
     let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .context("Falha ao criar cliente HTTP")?;
 
@@ -494,7 +502,14 @@ pub async fn download_bytes_with_progress(
     let mut buf: Vec<u8> = Vec::with_capacity(total.unwrap_or(0) as usize);
     let mut stream = resp.bytes_stream();
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = tokio::time::timeout(DOWNLOAD_STALL_TIMEOUT, stream.next())
+            .await
+            .map_err(|_| anyhow::anyhow!(
+                "download parado há {}s sem receber dados ({} bytes baixados) — tentando de novo",
+                DOWNLOAD_STALL_TIMEOUT.as_secs(), buf.len()
+            ))?;
+        let Some(chunk) = next else { break };
         let chunk = chunk.context("Falha ao ler chunk do download")?;
         buf.extend_from_slice(&chunk);
         on_progress(buf.len() as u64, total);
