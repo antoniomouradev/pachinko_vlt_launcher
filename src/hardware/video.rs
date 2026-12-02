@@ -125,3 +125,19 @@ mod machine_type_tests {
         assert_eq!(machine_type_for_display_count(3), "dual_screen");
     }
 }
+
+/// Telas conectadas direto no kernel (`/sys/class/drm/card*-*/status`),
+/// sem depender do X/xrandr — dá pra contar até com 0 telas (X sem saída).
+/// `None` = sem DRM (Mac de dev, VM): quem chama pula a checagem.
+pub fn connected_screen_count() -> Option<usize> {
+    let entries = std::fs::read_dir("/sys/class/drm").ok()?;
+    let statuses: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains('-'))
+        .filter_map(|e| std::fs::read_to_string(e.path().join("status")).ok())
+        .collect();
+    if statuses.is_empty() {
+        return None;
+    }
+    Some(statuses.iter().filter(|s| s.trim() == "connected").count())
+}

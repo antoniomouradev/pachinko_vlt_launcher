@@ -53,6 +53,7 @@ mod network_selfheal;
 mod ssh_selfheal;
 mod ssh_tunnel;
 mod setup;
+mod splash;
 mod status_listener;
 mod tui;
 mod update;
@@ -60,6 +61,14 @@ mod update;
 use config::{LauncherConfig, LauncherSettings, load_config, save_config, delete_config, get_config_path, get_pairing_code_path, get_settings_path, load_settings};
 
 const HEARTBEAT_INTERVAL_SECS: u64 = 30;
+/// Retry do `/launcher` quando não há rede (boot antes do DHCP, cabo fora).
+const NO_NETWORK_RETRY_SECS: u64 = 5;
+/// Heartbeats seguidos sem resposta (×30s) antes de fechar o jogo por falta de conexão.
+const NO_SERVER_KILL_HEARTBEATS: u32 = 2;
+/// Tempo sem rede mostrando "Conectando..." antes de avisar "Sem conexão".
+const NO_NETWORK_GRACE_SECS: u64 = 60;
+/// Intervalo do bip quando não há tela nenhuma conectada.
+const NO_SCREEN_BEEP_SECS: u64 = 10;
 /// Canal separado do heartbeat, de propósito: heartbeat é liveness + código
 /// mais recente (leve, frequente); esse aqui manda o lote completo de
 /// transições do jogo pro histórico (`machine_event`), sem pressa.
@@ -68,8 +77,6 @@ const GAME_EVENTS_INTERVAL_SECS: u64 = 120;
 const PAIRING_POLL_INTERVAL_SECS: u64 = 10;
 const DEVICE_FLOW_RETRY_SECS: u64 = 10;
 const GAME_RESTART_DELAY_SECS: u64 = 3;
-/// VT (console de texto) onde o launcher roda — `TTYPath` da unit systemd.
-const LAUNCHER_VT: &str = "1";
 /// VT onde o X/jogo roda — ver `.xinitrc`/autologin do usuário `game`.
 const GAME_VT: &str = "2";
 /// X e jogo rodam como root (ver `ensure_x_running`) — display/cookie fixos.
@@ -78,7 +85,6 @@ const X_AUTHORITY: &str = "/root/.Xauthority";
 /// Resolução por tela do jogo hoje (fixo — quando existir variante 1 tela,
 /// isso deixa de ser constante única, ver comentário em `configure_display_layout`).
 const GAME_SCREEN_MODE: &str = "800x600";
-const SINGLE_SCREEN_MODE: &str = "1920x1080";
 
 /// Único game_type suportado por enquanto (decisão do usuário) — quando
 /// entrar outro jogo, isso vira campo vindo da ilha em vez de constante.
@@ -226,13 +232,23 @@ async fn run() -> Result<()> {
     let game_status = status_listener::GameStatusChannels::new();
     tokio::spawn(status_listener::run(game_status.clone(), status_listener::DEFAULT_PORT));
 
+    let mut sem_rede_desde: Option<std::time::Instant> = None;
     loop {
         let config = load_config(&config_path).ok();
 
         match config {
             Some(cfg) => {
+                // Sobe o X já aqui (antes só subia na hora do jogo) pra tela de
+                // status aparecer desde o boot — sem isso fica preto até o
+                // jogo abrir (ver splash.rs).
+                // Pedido do chefe 02/12: tela enxuta — sem versões, número da
+                // máquina em destaque, só "Aguardando Conexão" / "Carregando xx%".
+                splash::set_footer(format!("Máquina {}", cfg.machine_code));
+                splash::show("Aguardando Conexão", &[]);
+                ensure_x_running();
                 match try_get_token_and_run(&cs_url, &cfg, &fingerprint, &hw_info, &config_path, &settings, game_pid.clone(), heartbeat_handle.clone(), game_status.clone()).await {
                     Ok(()) => {
+                        sem_rede_desde = None;
                         // Sem isso, jogo que crasha na hora (SDL/lib faltando/etc)
                         // vira loop bem apertado: reinicia sem pausa nenhuma, cada
                         // ciclo só bate `/launcher` + `/game/latest` de novo — no
@@ -240,6 +256,7 @@ async fn run() -> Result<()> {
                         // jogo caindo repetido (ver `game.log`/stderr do processo
                         // pra causa raiz de verdade).
                         warn!("Jogo encerrado. Reiniciando em {}s...", GAME_RESTART_DELAY_SECS);
+                        splash::show("Carregando", &[]);
                         sleep(Duration::from_secs(GAME_RESTART_DELAY_SECS)).await;
                     }
                     Err(e) if e.to_string().contains("401") || e.to_string().contains("403") => {
@@ -253,14 +270,29 @@ async fn run() -> Result<()> {
                         // mismatch, disco cheio etc.) na chain de baixo (achado
                         // real 19/08: log só dizia "Falha ao preparar build do
                         // jogo", sem detalhe nenhum, até investigar na unha).
-                        error!("Erro ao obter token: {:?}. Tentando novamente em {}s...", e, HEARTBEAT_INTERVAL_SECS);
+                        let sem_rede = e.to_string().contains("Falha ao conectar");
+                        // Sem rede é normal no boot (DHCP do roteador leva ~20s):
+                        // retry curto, só bate `/launcher`. Outros erros seguem 30s.
+                        let espera = if sem_rede { NO_NETWORK_RETRY_SECS } else { HEARTBEAT_INTERVAL_SECS };
+                        error!("Erro ao obter token: {:?}. Tentando novamente em {}s...", e, espera);
+                        // Pedido 02/12: rede sempre demora a subir no boot — no 1º
+                        // minuto segue "Conectando..."; só depois avisa "Sem conexão"
+                        // (sem cabo em nenhuma placa = diz isso, técnico sabe onde olhar).
+                        if !sem_rede {
+                            splash::show("Erro ao iniciar", &["Tentando de novo...".to_string()]); // detalhe só no log
+                        } else if sem_rede_desde.get_or_insert_with(std::time::Instant::now).elapsed() < Duration::from_secs(NO_NETWORK_GRACE_SECS) {
+                            splash::show("Aguardando Conexão", &[]);
+                        } else {
+                            // Com ou sem cabo: pode ter cabo e não ter internet.
+                            splash::show("Aguardando Conexão", &["Sem conexão com a internet".to_string()]);
+                        }
                         // Erro de conexão (não 401/403, já tratado acima) —
                         // tenta consertar rede sozinho antes do próximo retry
                         // (ver network_selfheal.rs pro achado real).
-                        if e.to_string().contains("Falha ao conectar") {
+                        if sem_rede {
                             network_selfheal::try_self_heal();
                         }
-                        sleep(Duration::from_secs(HEARTBEAT_INTERVAL_SECS)).await;
+                        sleep(Duration::from_secs(espera)).await;
                     }
                 }
             }
@@ -887,6 +919,17 @@ async fn heartbeat_loop(
             Err(e) => {
                 failures += 1;
                 warn!("Heartbeat falhou ({}/3): {}", failures, e);
+                // Pedido 02/12: ~1 min sem falar com o servidor (2 heartbeats) →
+                // fecha o jogo; o loop principal mostra "Aguardando Conexão" e
+                // reabre quando a rede voltar. Rodada em andamento não se perde:
+                // o /open do jogo novo retoma pelo resume do RGS (testado 02/12
+                // na 0002 matando o jogo com bolas caindo e na bola extra).
+                if failures == NO_SERVER_KILL_HEARTBEATS {
+                    if let Some(pid) = *game_pid.lock().unwrap() {
+                        warn!("Sem conexão com o servidor há ~{}s — fechando o jogo (pid {}) até a rede voltar.", failures as u64 * HEARTBEAT_INTERVAL_SECS, pid);
+                        let _ = Command::new("kill").arg(pid.to_string()).status();
+                    }
+                }
             }
         }
     }
@@ -946,12 +989,14 @@ fn configure_display_layout() {
         .env("XAUTHORITY", X_AUTHORITY)
         .arg("--query")
         .output();
-    let names: Vec<String> = match output {
+    // (saída, conectada?) — desconectadas entram pra levar `--off`.
+    let outputs: Vec<(String, bool)> = match output {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
             .lines()
             .filter_map(|line| {
                 let fields: Vec<&str> = line.split_whitespace().collect();
-                (fields.len() >= 2 && fields[1] == "connected").then(|| fields[0].to_string())
+                (fields.len() >= 2 && (fields[1] == "connected" || fields[1] == "disconnected"))
+                    .then(|| (fields[0].to_string(), fields[1] == "connected"))
             })
             .collect(),
         _ => {
@@ -960,8 +1005,15 @@ fn configure_display_layout() {
         }
     };
 
+    let names: Vec<String> = outputs.iter().filter(|(_, c)| *c).map(|(n, _)| n.clone()).collect();
     let mut cmd = Command::new("xrandr");
     cmd.env("DISPLAY", X_DISPLAY).env("XAUTHORITY", X_AUTHORITY);
+    // Monitor arrancado com o X de pé continua ativo (achado 02/12: tela de
+    // baixo desconectada ficou `800x600+0+600`, root seguiu 800x1200 e o
+    // aviso saiu na metade invisível) — desliga tudo que não está conectado.
+    for (name, _) in outputs.iter().filter(|(_, c)| !*c) {
+        cmd.args(["--output", name, "--off"]);
+    }
     let mode_used;
     match names.as_slice() {
         [] => {
@@ -969,12 +1021,12 @@ fn configure_display_layout() {
             return;
         }
         [only] => {
-            // 1 tela = build `single_screen_vertical`, gabinete físico monta
-            // o monitor de lado — precisa girar (achado no `.xinitrc` de
-            // referência do gabinete: `1920x1080 --rotate left`), diferente
-            // do `800x600` sem rotação usado no caso dual.
-            mode_used = SINGLE_SCREEN_MODE;
-            cmd.args(["--output", only, "--mode", mode_used, "--rotate", "left", "--primary"]);
+            // 1 tela: o jogo não abre (`wait_for_two_screens` segura), só o
+            // aviso "Apenas uma tela conectada". Mesma orientação/modo da tela
+            // de jogo — antes girava (`--rotate left`, legado do build
+            // single_screen_vertical) e o aviso saía de lado.
+            mode_used = GAME_SCREEN_MODE;
+            cmd.args(["--output", only, "--mode", mode_used, "--rotate", "normal", "--primary"]);
         }
         [first, second, ..] => {
             // `--rotate normal` explícito nos dois: sem isso, uma saída que
@@ -1029,6 +1081,35 @@ fn build_rgs_url(rgs_url: &str, rgs_port: &serde_json::Value) -> Option<String> 
     }
 }
 
+/// Pedido 02/12: pachinko3 só tem máquina de 2 telas — com menos que isso
+/// não baixa o jogo, avisa na tela e espera (monitor que acorda tarde no boot
+/// passa sozinho). Sem tela nenhuma ninguém vê o aviso: bip baixo a cada
+/// `NO_SCREEN_BEEP_SECS`. Sem DRM (dev/VM) pula a checagem.
+async fn wait_for_two_screens(screen: &mut tui::Screen) -> Result<()> {
+    let mut last_beep: Option<std::time::Instant> = None;
+    let mut logged: Option<usize> = None;
+    loop {
+        let Some(count) = hardware::video::connected_screen_count() else { return Ok(()) };
+        if count >= 2 {
+            if logged.is_some() {
+                info!("{} telas conectadas, seguindo.", count);
+            }
+            return Ok(());
+        }
+        if logged != Some(count) {
+            warn!("{} tela(s) conectada(s) — pachinko3 precisa de 2; aguardando.", count);
+            logged = Some(count);
+        }
+        let title = if count == 0 { "Nenhuma tela conectada" } else { "Apenas uma tela conectada" };
+        tui::draw_lines(screen, title, &[])?;
+        if count == 0 && last_beep.map_or(true, |t| t.elapsed() >= Duration::from_secs(NO_SCREEN_BEEP_SECS)) {
+            tokio::task::spawn_blocking(hardware::audio::beep);
+            last_beep = Some(std::time::Instant::now());
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
+}
+
 async fn spawn_game_and_wait(
     token: &str,
     rgs_url: Option<&str>,
@@ -1046,6 +1127,10 @@ async fn spawn_game_and_wait(
     // 1 tela sempre, mesmo em máquina dual_screen (achado real: build errada
     // sendo baixada por causa disso).
     ensure_x_running();
+    wait_for_two_screens(&mut screen).await?;
+    // Se a 2ª tela acabou de voltar, o X ainda está no layout de 1 tela —
+    // remonta antes de detectar, senão dá "layout não confere" e perde 30s.
+    configure_display_layout();
     let layout = hardware::video::detect_machine_type();
 
     if cfg.awaiting_layout_confirmation {
@@ -1124,31 +1209,20 @@ async fn spawn_game_and_wait(
         }
         last_draw = std::time::Instant::now();
 
-        let lines = match status {
-            game_runtime::GameStatus::CheckingVersion => {
-                vec!["Verificando versão do jogo...".to_string(), "(Esc cancela)".to_string()]
-            }
-            game_runtime::GameStatus::Downloading { downloaded, total } => match total {
-                Some(t) if t > 0 => {
-                    let pct = (downloaded as f64 / t as f64 * 100.0).min(100.0) as u32;
-                    vec![
-                        "Baixando jogo...".to_string(),
-                        format!("{}%  ({} MB / {} MB)", pct, downloaded / 1_000_000, t / 1_000_000),
-                        "(Esc cancela)".to_string(),
-                    ]
-                }
-                _ => vec![
-                    "Baixando jogo...".to_string(),
-                    format!("{} MB", downloaded / 1_000_000),
-                    "(Esc cancela)".to_string(),
-                ],
-            },
-            game_runtime::GameStatus::Extracting => vec!["Descompactando jogo...".to_string()],
-            game_runtime::GameStatus::AlreadyReady { version } => {
-                vec![format!("Versão {} já pronta.", version)]
-            }
+        // Pedido do chefe 02/12: "Carregando xx%" + barra, sem MB.
+        let progress = match status {
+            game_runtime::GameStatus::Downloading { downloaded, total: Some(t) } if t > 0 => Some(downloaded as f32 / t as f32),
+            game_runtime::GameStatus::Extracting | game_runtime::GameStatus::AlreadyReady { .. } => Some(1.0),
+            _ => None,
         };
-        let _ = tui::draw_lines(&mut screen, "Preparando Jogo", &lines);
+        let title = match progress {
+            Some(p) => format!("Carregando {}%", (p * 100.0) as u32),
+            None => "Carregando".to_string(),
+        };
+        let _ = tui::draw_lines(&mut screen, &title, &[]);
+        if let Some(p) = progress {
+            splash::set_progress(p);
+        }
     });
 
     // Sem isso, essa tela ficava surda a qualquer tecla — raw mode desliga
@@ -1188,7 +1262,7 @@ async fn spawn_game_and_wait(
         }
     }
 
-    tui::draw_lines(&mut screen, "Preparando Jogo", &["Pronto! Iniciando...".to_string()])?;
+    tui::draw_lines(&mut screen, "Carregando 100%", &[])?;
     tui::leave_screen(screen)?;
 
     info!("Iniciando jogo: {:?} {:?}", bin_path, game_args);
@@ -1283,8 +1357,9 @@ async fn spawn_game_and_wait(
 
     info!("Jogo saiu com status {} — log completo em {}", status, GAME_LOG_PATH);
 
-    // Jogo fechou (crash ou saída normal) — volta a tela pro menu/launcher.
-    let _ = Command::new("chvt").arg(LAUNCHER_VT).status();
+    // Jogo fechou: fica no VT do X — a tela de status (splash.rs) mora lá e
+    // reaparece sozinha. Antes voltava pro console (VT1) e a VLT mostrava as
+    // mensagens de boot em vez de "Aguardando Conexão" (achado 02/12, 0002).
 
     Ok(status)
 }

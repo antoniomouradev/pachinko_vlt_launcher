@@ -31,6 +31,54 @@ pub fn set_volume(percent: u8) {
     }
 }
 
+/// Volume do bip de "sem tela" — fração da amplitude máxima, por cima do
+/// PCM do card 0 (10% no build pb). Pedido 02/12: baixo, só quem está do
+/// lado da máquina escuta. 0.10 ficou baixo demais no teste da 0002 (com o
+/// volume geral em 13% dava ~1%); 0.40 ≈ 5% efetivo, pedido do usuário.
+/// ponytail: knob de calibração, ajustar no teste.
+const BEEP_AMPLITUDE: f32 = 0.40;
+
+/// Bip curto (880 Hz, 150 ms) no card 0 (saída P2 real, ver `set_volume`)
+/// via `aplay` — sem depender do X/PulseAudio, funciona sem tela nenhuma.
+/// Best-effort: falha só loga.
+pub fn beep() {
+    use std::io::Write;
+    const RATE: u32 = 44_100;
+    let n = RATE as usize * 150 / 1000;
+    let mut wav = Vec::with_capacity(44 + n * 2);
+    let data_len = (n * 2) as u32;
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..n {
+        let t = i as f32 / RATE as f32;
+        let v = (t * 880.0 * 2.0 * PI).sin() * BEEP_AMPLITUDE * i16::MAX as f32;
+        wav.extend_from_slice(&(v as i16).to_le_bytes());
+    }
+    let child = Command::new("aplay")
+        .args(["-q", "-D", "plughw:0,0", "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn();
+    match child {
+        Ok(mut c) => {
+            if let Some(mut stdin) = c.stdin.take() {
+                let _ = stdin.write_all(&wav);
+            }
+            let _ = c.wait();
+        }
+        Err(e) => log::warn!("Bip: falha ao rodar aplay: {}", e),
+    }
+}
+
 pub fn list_output_devices() -> Result<Vec<String>> {
     let host = cpal::default_host();
     let devices = host

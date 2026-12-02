@@ -1,6 +1,6 @@
 [package]
 name = "pachinko_vlt_launcher"
-version = "0.2.30"
+version = "0.2.31"
 edition = "2021"
 authors = ["Pachinko Team"]
 description = "Launcher VLT para registro e autenticação de máquinas"
@@ -45,6 +45,11 @@ sha2 = "0.10"
 # Download + extração do jogo (tar.gz em memória, direto pro tmpfs)
 tar = "0.4"
 flate2 = "1.0"
+
+# Tela de status no X durante o boot (splash.rs) — Rust puro, sem lib do sistema
+x11rb = "0.13"
+png = "0.17"
+fontdue = "0.9"
 
 # TUI
 ratatui = "0.28"

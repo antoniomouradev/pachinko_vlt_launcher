@@ -4,6 +4,41 @@ Formato livre, ordem cronológica (mais recente primeiro). Cobre o launcher
 (`pachinko_vlt_launcher`); mudanças no jogo/cliente ficam no changelog do
 repositório do jogo.
 
+## 0.2.31 (2026-12-02)
+
+- Tela de status no X desde o boot (`splash.rs`) — antes ficava preto até
+  o jogo abrir e o operador achava que a máquina estava desligada. Imagem
+  INTRO do jogo embutida, "Máquina NNNN" em destaque e relógio no canto
+  (mostra que não travou). Mensagens (pedido do chefe, sem versões nem
+  texto técnico — detalhe só no log):
+  - "Aguardando Conexão"; depois de 1 min sem CS, + "Sem conexão com a
+    internet" (pode ter cabo e não ter internet);
+  - "Carregando NN%" com barra de progresso no download, "Carregando" ao
+    reabrir;
+  - "Apenas uma tela conectada" / "Nenhuma tela conectada";
+  - "Erro ao iniciar / Tentando de novo...".
+  Desenhada direto via X11 (`x11rb`, `fontdue`, `png`, Rust puro), sempre
+  no fundo da pilha: o jogo cobre, e se o jogo cair ela reaparece. X agora
+  sobe antes de pedir token ao CS.
+- Telas: pachinko3 precisa de 2. Contagem pelo DRM
+  (`/sys/class/drm/card*-*/status`) antes de baixar/abrir o jogo; com 1 ou
+  0 fica no aviso e abre sozinho quando a 2ª tela volta (remonta o layout
+  na hora, antes dava "layout não confere" e perdia 30s). Com 0 telas, bip
+  baixo a cada 10s (`aplay` no card 0, ~5% efetivo). Com 1 tela o layout
+  fica horizontal 800x600 (antes `--rotate left`, legado
+  single_screen_vertical) e saídas desconectadas levam `--off` (monitor
+  arrancado com X de pé seguia ativo e o aviso saía na metade invisível).
+  Monitor que cai com o jogo aberto não fecha o jogo (decisão do usuário).
+- Rede: retry do token a cada 5s sem rede (era 30s). Self-heal pula placa
+  sem cabo (`carrier`), usa `dhclient -nw` e, se o dhclient do boot está
+  há 30s+ sem IP com cabo ligado (boot sem cabo deixa em backoff de
+  minutos), mata e pede de novo — reconectar o cabo volta em ~5s.
+- Sem conexão com o servidor no meio do jogo: 2 heartbeats falhos
+  (~1 min) fecham o jogo e mostram "Aguardando Conexão"; reabre sozinho
+  quando a rede volta (rodada em andamento continua pelo resume do RGS).
+- Removido o `chvt` pro VT1 depois que o jogo sai (deixava console preto
+  por cima do aviso).
+
 ## 0.2.30 (2026-11-19)
 
 - Volume padrão no boot do build `pb` (Paraíba/Diamond) caiu de 70% pra

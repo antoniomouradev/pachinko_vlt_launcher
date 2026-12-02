@@ -298,6 +298,8 @@ pub fn poll_key(timeout: Duration) -> Result<Option<KeyCode>> {
 }
 
 pub fn draw_lines(screen: &mut Screen, title: &str, lines: &[String]) -> Result<()> {
+    // Espelha no X (tela de status do boot) — o console não aparece na VLT.
+    crate::splash::show(title, lines);
     screen.draw(|f| {
         let block = Block::default()
             .title(format!(" {} ", title))
